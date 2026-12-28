@@ -1,0 +1,1094 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SHADOW DANCER</title>
+<!-- MIT License. Uses Butterchurn (MIT) and MediaPipe Holistic (Apache 2.0). See README.md. -->
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { width:100%; height:100%; background:#000; overflow:hidden; cursor:none; }
+  body.ui { cursor:default; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #viz { z-index:1; }
+  #shadow { z-index:2; }
+  #guide { z-index:3; pointer-events:none; display:none; }
+  #guide.on { display:block; }
+  video { display:none; }
+  #pip { position:fixed; right:12px; bottom:44px; width:256px; height:144px;
+         z-index:5; border:1px solid #222; display:none; }
+  #hud { position:fixed; left:0; right:0; bottom:0; z-index:10; padding:9px 14px;
+         font:11px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:.07em;
+         text-transform:uppercase; color:#8a8a8a; background:linear-gradient(transparent,#000d);
+         display:flex; gap:18px; flex-wrap:wrap; transition:opacity .4s; }
+  #hud b { color:#e6e6e6; font-weight:500; }
+  #hud.hide { opacity:0; }
+  #stat { color:#555; width:100%; }
+  #stat.warn { color:#d87; }
+  #boot { position:fixed; inset:0; z-index:20; display:flex; align-items:center;
+          justify-content:center; flex-direction:column; gap:18px; background:#000;
+          font:13px/1.9 ui-monospace,Menlo,monospace; color:#9a9a9a; text-align:center;
+          letter-spacing:.09em; text-transform:uppercase; }
+  #boot h1 { font:300 34px/1 ui-monospace,Menlo,monospace; letter-spacing:.34em; color:#fff; }
+  #go { appearance:none; border:1px solid #333; background:#0a0a0a; color:#fff; padding:14px 30px;
+        font:12px/1 ui-monospace,Menlo,monospace; letter-spacing:.22em; text-transform:uppercase;
+        cursor:pointer; }
+  #go:hover, #again:hover { border-color:#666; background:#141414; }
+  #again { appearance:none; border:1px solid #333; background:#0a0a0a; color:#fff;
+           padding:14px 30px; font:12px/1 ui-monospace,Menlo,monospace;
+           letter-spacing:.22em; text-transform:uppercase; cursor:pointer; }
+  #err { color:#c45; max-width:52ch; text-transform:none; letter-spacing:0; }
+  .dim { color:#555; }
+  #stopbtn { position:fixed; top:14px; right:14px; z-index:14; display:none;
+             appearance:none; border:1px solid #3a2b2b; background:#140c0ccc; color:#e8b4b4;
+             padding:10px 16px; font:11px/1 ui-monospace,Menlo,monospace; letter-spacing:.18em;
+             border-radius:2px; cursor:pointer; opacity:.35; transition:opacity .2s; }
+  #stopbtn:hover { opacity:1; border-color:#8a4a4a; background:#2a1212; color:#ffdede; }
+  #stopbtn.on { display:block; }
+  #done { position:fixed; inset:0; z-index:22; display:none; align-items:center;
+          justify-content:center; flex-direction:column; gap:20px; background:#000;
+          font:13px/1.9 ui-monospace,Menlo,monospace; color:#9a9a9a; letter-spacing:.09em;
+          text-transform:uppercase; }
+  #done.on { display:flex; }
+</style>
+</head>
+<body class="ui">
+<svg id="defs" width="0" height="0" style="position:absolute;pointer-events:none">
+  <filter id="lumkey" color-interpolation-filters="sRGB">
+    <feColorMatrix type="luminanceToAlpha"/>
+    <feComponentTransfer><feFuncA id="keyCurve" type="linear" slope="9" intercept="-1.15"/></feComponentTransfer>
+  </filter>
+</svg>
+<canvas id="viz"></canvas>
+<canvas id="shadow"></canvas>
+<canvas id="guide"></canvas>
+<video id="cam" playsinline muted></video>
+<canvas id="pip"></canvas>
+<button id="stopbtn" title="Stop and release the camera">&#9632; STOP</button>
+
+<div id="hud" class="hide">
+  <span><b>1</b> raw <b>2</b> cutout <b>3</b> shadow</span><span><b>L</b> lock</span>
+  <span><b>&larr; &rarr;</b> preset</span><span><b>A</b> cycle</span>
+  <span><b>M</b> mirror</span><span><b>G</b> framing</span>
+  <span><b>; '</b> gain</span><span><b>[ ]</b> feather</span>
+  <span><b>- =</b> opacity</span><span><b>C</b> camera</span>
+  <span><b>F</b> full</span><span><b>H</b> hud</span><span><b>E</b> edge fx</span><span><b>o O</b> thickness</span><span><b>w W</b> wake</span><span><b>X</b> motion</span><span><b>B</b> learn room</span><span><b>V</b> matte</span><span><b>, .</b> darkness</span><span><b>P</b> save</span>
+  <span id="stat"></span>
+</div>
+
+<div id="done">
+  <div>Stopped &middot; camera and mic released</div>
+  <button id="again">Start again</button>
+</div>
+<div id="boot">
+  <h1>Shadow Dancer</h1>
+  <div>Mic drives the visuals &middot; camera drives the body<br>
+    <span class="dim">Full body needs ~10 ft &middot; G shows the framing box</span></div>
+  <button id="go">Start</button>
+  <div id="err"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/butterchurn@2.6.7/lib/butterchurn.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/butterchurn-presets@2.4.7/lib/butterchurnPresets.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/holistic@0.5.1675471629/holistic.js"></script>
+
+<script>
+/* ============================ tuning ============================ */
+const CFG = {
+  camW:1280, camH:720,
+  prepW:640, prepH:360,        // what the model sees
+  camGain:1.35, camContrast:1.15,
+  modelComplexity:1,
+  maskHarden:4,                // passes that push soft mask alpha toward solid
+  autoGain:true,               // hunt for a working camera gain with no human help
+  gainMin:0.7, gainMax:2.8, gainStep:0.06, gainDwellMs:450,
+  maskMin:0.008, maskMax:0.94, // believable body coverage. Close to the lens you fill a LOT of frame.
+  lowFpsFloor:11, lowFpsForSec:6,           // 0 lite / 1 full. 1 holds up better at 10 ft
+  opacity:0.88,
+  trailFade:0.20,
+  videoCrush:0.30,             // how dark the real footage gets. 0 = black, 1 = untouched
+  videoContrast:1.55,          // keeps folds and hair readable once it is crushed
+  videoTint:'#07060b',
+  motion:true,                 // your movement drives the visuals
+  motionGain:1.0,
+  motionZoom:0.085, motionSpin:3.2, motionHue:130,
+  edgeFx:true,                 // the outline pushes and flares the visuals around it
+  edgeRadius:26,               // base thickness of the contour band, in output px
+  edgeRings:3,                 // concentric bands = refraction depth
+  edgePush:0.055,              // how far the visuals get shoved outward per ring
+  edgeGlow:1.0,
+  edgeWake:0.80,               // 0 = no wake, 0.9 = long smear behind you
+  matteSource:'ai',            // ai | diff | both   (diff = learned-background subtraction)
+  diffW:960, diffH:540,        // the difference key runs near camera resolution, not 256px
+  keySlope:9, keyIntercept:-1.15,
+  diffFeather:0.6,
+  presetBlend:2.8,
+  autocycleSec:28,
+  lookCycleSec:95,             // 0 = hold the current look
+};
+const LOOKS = ["RAW","CUTOUT","VIDEO","PUPPET","SHADOW","WINDOW","GHOST","TRAILS"];
+const QS = new URLSearchParams(location.search);
+const SELFTEST = QS.has('selftest');
+
+/* ============================ dom ============================ */
+const $=id=>document.getElementById(id);
+const vizC=$('viz'), shC=$('shadow'), gdC=$('guide'), cam=$('cam'), pip=$('pip');
+const hud=$('hud'), stat=$('stat'), boot=$('boot'), errEl=$('err');
+const shx=shC.getContext('2d'), gdx=gdC.getContext('2d'), pipx=pip.getContext('2d');
+
+const prepC=document.createElement('canvas'); const prepx=prepC.getContext('2d');
+const maskC=document.createElement('canvas'); const maskx=maskC.getContext('2d');
+const bodyC=document.createElement('canvas'); const bodyx=bodyC.getContext('2d');
+const trailC=document.createElement('canvas'); const trailx=trailC.getContext('2d');
+const hardC=document.createElement('canvas');  const hardx=hardC.getContext('2d');   // alpha-hardened mask, small
+const figC=document.createElement('canvas');   const figx=figC.getContext('2d');     // figure, drawn solid then composited once
+hardC.width=512; hardC.height=288;
+prepC.width=CFG.prepW; prepC.height=CFG.prepH;
+
+/* ============================ state ============================ */
+let look=0, mirror=true, showPip=false, showGuide=false, autocycle=true;
+let feather=3, opacity=CFG.opacity, camGain=CFG.camGain, featherLocked=false;
+let visualizer=null, presets=[], presetNames=[], presetIdx=0, lastCycle=0;
+let lastLookCycle=0, lookLocked=false;
+let pose=null, poseBusy=false, lastPose=null, haveMask=false;
+let lastLeft=null, lastRight=null, lastFace=null;
+let analyser=null, freq=null, kick=0, kickEnv=0, micStream=null;
+let mixBus=null, motionOsc=null;
+let prevPts=null, motion=0, motionEnv=0, spread=0, bodyX=0.5, lastMotionT=0;
+let W=0,H=0, frames=0, fpsT=0, fps=0, bodyFrac=0, feetSeen=false, closeRange=false;
+let savedFlash=0, booted=false, poseErr='', running=false, rafId=0, audioCtx=null;
+let bgLearned=false, bgCountdown=0, diffReady=false, noKeyNote='', bigNote='', emptySince=0;
+/* self-calibration */
+let gainDir=1, gainT=0, lastBodyAt=0, gainSettled=false, userGain=false;
+let maskQ=0, maskT=0, lowFpsSince=0, complexityDropped=false, autoNote='';
+const vidC=document.createElement('canvas'); const vidx=vidC.getContext('2d'); // keyed footage
+const fakeC=document.createElement('canvas'); const fakex=fakeC.getContext('2d'); // selftest stand-in
+const bgC=document.createElement('canvas');   const bgx=bgC.getContext('2d');   // the empty room
+const dfC=document.createElement('canvas');   const dfx=dfC.getContext('2d');   // |frame - room|
+const kyC=document.createElement('canvas');   const kyx=kyC.getContext('2d');   // alpha matte
+const bandC=document.createElement('canvas'); const bandx=bandC.getContext('2d'); // contour ring
+const fxC=document.createElement('canvas');   const fxx=fxC.getContext('2d');     // the flare itself
+const wakeC=document.createElement('canvas'); const wakex=wakeC.getContext('2d'); // what you leave behind
+const qC=document.createElement('canvas'); qC.width=32; qC.height=18;
+const qx=qC.getContext('2d',{willReadFrequently:true});
+
+const TKEY='shadowdancer.tuning';
+function saveTuning(){
+  try{ localStorage.setItem(TKEY, JSON.stringify({look,mirror,feather,opacity,camGain,lookLocked})); }catch(e){}
+  savedFlash=performance.now();
+  console.log('SHADOW DANCER tuning →',
+    `camGain:${camGain.toFixed(2)} feather:${feather.toFixed(0)} opacity:${opacity.toFixed(2)} look:${LOOKS[look]} mirror:${mirror}`);
+}
+function loadTuning(){
+  try{ const t=JSON.parse(localStorage.getItem(TKEY)||'null'); if(!t) return;
+    if(Number.isInteger(t.look)) look=t.look;
+    if(typeof t.mirror==='boolean') mirror=t.mirror;
+    if(typeof t.feather==='number'){ feather=t.feather; featherLocked=true; }
+    if(typeof t.opacity==='number') opacity=t.opacity;
+    if(typeof t.camGain==='number') camGain=t.camGain;
+    if(typeof t.lookLocked==='boolean') lookLocked=t.lookLocked;
+  }catch(e){}
+}
+function resetTuning(){
+  try{ localStorage.removeItem(TKEY); }catch(e){}
+  look=0; mirror=true; feather=3; featherLocked=false; userGain=false; gainSettled=false; complexityDropped=false;
+  opacity=CFG.opacity; camGain=CFG.camGain; lookLocked=false;
+  trailx.clearRect(0,0,W,H);
+}
+loadTuning();
+
+function resize(){
+  const dpr=Math.min(devicePixelRatio||1,1.5);
+  W=Math.round(innerWidth*dpr); H=Math.round(innerHeight*dpr);
+  for(const c of [vizC,shC,gdC,bodyC,trailC]){ c.width=W; c.height=H; }
+  if(visualizer) visualizer.setRendererSize(W,H);
+  trailx.clearRect(0,0,W,H); drawGuide();
+}
+addEventListener('resize',resize);
+
+/* ============================ audio ============================ */
+async function startAudio(){
+  const ac=audioCtx=new (window.AudioContext||window.webkitAudioContext)({sampleRate:48000});
+  await ac.resume();
+  const gain=ac.createGain(); gain.gain.value=1.9;
+  analyser=ac.createAnalyser();
+  analyser.fftSize=2048; analyser.smoothingTimeConstant=0.72;
+  freq=new Uint8Array(analyser.frequencyBinCount);
+
+  if(SELFTEST){
+    // synthetic music so the visuals move without a mic
+    const osc=ac.createOscillator(); osc.type='sawtooth'; osc.frequency.value=55;
+    const lfo=ac.createOscillator(); lfo.frequency.value=2;
+    const lg=ac.createGain(); lg.gain.value=0.6;
+    lfo.connect(lg); lg.connect(gain.gain);
+    osc.connect(gain); osc.start(); lfo.start();
+  } else {
+    const stream=micStream=await navigator.mediaDevices.getUserMedia({ audio:{
+      echoCancellation:false,  // no feedback path: this machine plays nothing
+      noiseSuppression:false,  // this is what eats kicks and claps
+      autoGainControl:false,   // this is what flattens every drop
+      channelCount:1, sampleRate:48000 }});
+    ac.createMediaStreamSource(stream).connect(gain);
+  }
+  mixBus=ac.createGain(); mixBus.gain.value=1;
+  gain.connect(mixBus);
+  // three tones the visualiser hears as bass, mid and treble. Silent until you move.
+  const osc=(f,type)=>{ const o=ac.createOscillator(); o.type=type; o.frequency.value=f;
+                        const g=ac.createGain(); g.gain.value=0; o.connect(g); g.connect(mixBus);
+                        o.start(); return g; };
+  motionOsc={ bass:osc(52,'sine'), mid:osc(330,'triangle'), hi:osc(2600,'sine') };
+  mixBus.connect(analyser);
+  return {ac, node:mixBus};
+}
+function readAudio(){
+  if(!analyser) return;
+  analyser.getByteFrequencyData(freq);
+  let lo=0; const n=10;
+  for(let i=1;i<=n;i++) lo+=freq[i];
+  lo/=(n*255);
+  kickEnv=Math.max(lo, kickEnv*0.86);
+  kick=kickEnv;
+}
+
+/* ============================ butterchurn ============================ */
+function initViz(ac,node){
+  const bc=window.butterchurn?.default||window.butterchurn;
+  const bp=window.butterchurnPresets?.default||window.butterchurnPresets;
+  if(!bc||!bp) throw new Error("Butterchurn did not load. Check the connection and reload.");
+  const all=bp.getPresets();
+  presetNames=Object.keys(all); presets=presetNames.map(k=>all[k]);
+  visualizer=bc.createVisualizer(ac,vizC,{width:W,height:H,pixelRatio:1,textureRatio:1});
+  visualizer.connectAudio(node);
+  loadPreset(Math.floor(Math.random()*presets.length),0);
+}
+function loadPreset(i,blend=CFG.presetBlend){
+  presetIdx=(i+presets.length)%presets.length;
+  visualizer.loadPreset(presets[presetIdx],blend);
+}
+
+/* ============================ camera + pose ============================ */
+const EMBEDDED = (()=>{ try{ return window.self!==window.top; }catch(e){ return true; } })();
+function explainMediaError(e){
+  const n=e&&e.name;
+  if(!window.isSecureContext || !navigator.mediaDevices)
+    return "This page isn't in a secure context, so the browser won't hand over the camera. It needs to be https or localhost.";
+  if(n==='NotAllowedError'||n==='SecurityError'){
+    return EMBEDDED
+      ? "The panel this page is embedded in is blocking the camera. Open it in its own browser tab \u2014 the same link, just not inside the side panel \u2014 and it will work."
+      : "Your browser blocked the camera for this page. Click the camera icon at the right of the address bar, choose Allow, then press Start again.";
+  }
+  if(n==='NotFoundError'||n==='OverconstrainedError') return "No camera found on this device.";
+  if(n==='NotReadableError') return "Something else is already using the camera. Close it and press Start again.";
+  if(n==='AbortError') return "The camera failed to start. Try once more.";
+  return (e&&e.message)||String(e);
+}
+async function startCamera(){
+  cam.srcObject=await navigator.mediaDevices.getUserMedia({
+    video:{width:{ideal:CFG.camW},height:{ideal:CFG.camH},frameRate:{ideal:30}},audio:false});
+  await cam.play();
+  if(cam.readyState<2) await new Promise(r=>cam.onloadeddata=r);
+  pip.width=256; pip.height=144;
+}
+async function startPose(){
+  if(typeof Holistic!=='function') throw new Error("MediaPipe Holistic did not load. Check the connection and reload.");
+  pose=new Holistic({ locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/holistic@0.5.1675471629/${f}` });
+  pose.setOptions({
+    modelComplexity:CFG.modelComplexity,
+    smoothLandmarks:true,
+    enableSegmentation:true,
+    smoothSegmentation:true,          // the library does the temporal smoothing
+    refineFaceLandmarks:true,         // sharper eye/lip contour, better head outline
+    minDetectionConfidence:0.4,
+    minTrackingConfidence:0.4,
+  });
+  pose.onResults(onPose);
+  await pose.initialize();
+}
+function onPose(res){
+  if(res.poseLandmarks && res.poseLandmarks.length) lastPose=res.poseLandmarks;
+  lastLeft  = (res.leftHandLandmarks  && res.leftHandLandmarks.length)  ? res.leftHandLandmarks  : null;
+  lastRight = (res.rightHandLandmarks && res.rightHandLandmarks.length) ? res.rightHandLandmarks : null;
+  lastFace  = (res.faceLandmarks      && res.faceLandmarks.length)      ? res.faceLandmarks      : null;
+  const m=res.segmentationMask;
+  if(m){
+    const mw=m.width||CFG.prepW, mh=m.height||CFG.prepH;
+    if(maskC.width!==mw||maskC.height!==mh){ maskC.width=mw; maskC.height=mh; }
+    maskx.clearRect(0,0,mw,mh);
+    maskx.drawImage(m,0,0,mw,mh);     // alpha carries the probability
+    haveMask=true;
+  }
+}
+function prepFrame(){
+  prepx.filter=`brightness(${camGain}) contrast(${CFG.camContrast}) saturate(0.85)`;
+  prepx.drawImage(cam,0,0,prepC.width,prepC.height);
+  prepx.filter='none';
+  return prepC;
+}
+
+/* ============================ body drawing ============================ */
+const BONES=[[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],
+             [23,25],[25,27],[24,26],[26,28],[27,31],[28,32]];
+const X=p=>(mirror?1-p.x:p.x)*W, Y=p=>p.y*H;
+function shoulderSpan(lm){ return Math.hypot(X(lm[11])-X(lm[12]), Y(lm[11])-Y(lm[12])); }
+
+/* Limb widths as a fraction of shoulder span. Tapering is what separates a
+   body from a pictogram: upper arm thicker than forearm, thigh than shin. */
+/* 21 hand landmarks: wrist 0, thumb 1-4, index 5-8, middle 9-12, ring 13-16,
+   pinky 17-20. Fingers taper hard from knuckle to tip or they read as sausages. */
+const FINGERS=[[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]];
+const PALM=[0,5,9,13,17];
+/* the face-oval loop from the 468-point mesh - the real jaw and skull line */
+const FACE_OVAL=[10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,
+                 400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
+const LIMBS=[[11,13,.26,.21],[13,15,.21,.15],[12,14,.26,.21],[14,16,.21,.15],
+             [23,25,.36,.26],[25,27,.26,.17],[24,26,.36,.26],[26,28,.26,.17],
+             [27,31,.17,.12],[28,32,.17,.12]];
+function limbQuad(ctx,ax,ay,bx,by,w0,w1){
+  const dx=bx-ax, dy=by-ay, L=Math.hypot(dx,dy)||1, nx=-dy/L, ny=dx/L;
+  ctx.beginPath();
+  ctx.moveTo(ax+nx*w0, ay+ny*w0);
+  ctx.lineTo(bx+nx*w1, by+ny*w1);
+  ctx.lineTo(bx-nx*w1, by-ny*w1);
+  ctx.lineTo(ax-nx*w0, ay-ny*w0);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.arc(ax,ay,w0,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(bx,by,w1,0,Math.PI*2); ctx.fill();
+}
+/* Draws a solid figure into figC. Solid, not alpha'd: overlapping limbs must not
+   double-darken, so transparency is applied once when figC is composited. */
+function drawBodyInto(figx,data,scale,W,H,mir,fill){
+  const lm = data.pose || data;          // tolerate a bare landmark array
+  const X=p=>(mir?1-p.x:p.x)*W, Y=p=>p.y*H;
+  const span=Math.max(Math.hypot(X(lm[11])-X(lm[12]),Y(lm[11])-Y(lm[12])), W*0.012)*scale;
+  figx.fillStyle=fill||'#000';
+  const vis=i=>(lm[i].visibility??1)>=0.25;
+  for(const [a,b,w0,w1] of LIMBS){
+    if(!vis(a)||!vis(b)) continue;
+    limbQuad(figx,X(lm[a]),Y(lm[a]),X(lm[b]),Y(lm[b]),span*w0*0.5,span*w1*0.5);
+  }
+  // torso: shoulders to hips, slightly narrowed at the waist
+  const sL=[X(lm[11]),Y(lm[11])], sR=[X(lm[12]),Y(lm[12])];
+  const hL=[X(lm[23]),Y(lm[23])], hR=[X(lm[24]),Y(lm[24])];
+  const wMidL=[(sL[0]*0.45+hL[0]*0.55)-span*0.03,(sL[1]+hL[1])/2];
+  const wMidR=[(sR[0]*0.45+hR[0]*0.55)+span*0.03,(sR[1]+hR[1])/2];
+  figx.beginPath();
+  figx.moveTo(sL[0],sL[1]); figx.lineTo(wMidL[0],wMidL[1]); figx.lineTo(hL[0],hL[1]);
+  figx.lineTo(hR[0],hR[1]); figx.lineTo(wMidR[0],wMidR[1]); figx.lineTo(sR[0],sR[1]);
+  figx.closePath(); figx.fill();
+  // round the shoulder caps so the torso does not end in corners
+  figx.beginPath(); figx.arc(sL[0],sL[1],span*0.15,0,Math.PI*2); figx.fill();
+  figx.beginPath(); figx.arc(sR[0],sR[1],span*0.15,0,Math.PI*2); figx.fill();
+  figx.beginPath(); figx.arc(hL[0],hL[1],span*0.17,0,Math.PI*2); figx.fill();
+  figx.beginPath(); figx.arc(hR[0],hR[1],span*0.17,0,Math.PI*2); figx.fill();
+  // neck + head
+  const neck=[(sL[0]+sR[0])/2,(sL[1]+sR[1])/2];
+  const nose=[X(lm[0]),Y(lm[0])];
+  const hx=nose[0]*0.5+neck[0]*0.5, hy=nose[1]*0.72+neck[1]*0.28;
+  limbQuad(figx,neck[0],neck[1],hx,hy,span*0.11,span*0.10);
+  const face=data.face;
+  if(face && face.length>400){
+    // the actual head outline, grown slightly to stand in for skull and hair volume
+    const pts=FACE_OVAL.map(i=>[X(face[i]),Y(face[i])]);
+    let cx=0,cy=0; for(const q of pts){ cx+=q[0]; cy+=q[1]; }
+    cx/=pts.length; cy/=pts.length;
+    const g=1.17;
+    figx.beginPath();
+    pts.forEach((q,i)=>{ const x=cx+(q[0]-cx)*g, y=cy+(q[1]-cy)*g;
+      i?figx.lineTo(x,y):figx.moveTo(x,y); });
+    figx.closePath(); figx.fill();
+  } else {
+    figx.save(); figx.translate(hx,hy);
+    figx.beginPath(); figx.ellipse(0,0,span*0.235,span*0.285,0,0,Math.PI*2); figx.fill();
+    figx.restore();
+  }
+  // ---- hands: real fingers ----
+  for(const hand of [data.left,data.right]){
+    if(!hand || hand.length<21) continue;
+    const HX=p=>(mir?1-p.x:p.x)*W, HY=p=>p.y*H;
+    const hs=Math.max(Math.hypot(HX(hand[0])-HX(hand[9]),HY(hand[0])-HY(hand[9])), span*0.12);
+    const pal=PALM.map(i=>[HX(hand[i]),HY(hand[i])]);
+    figx.beginPath(); figx.moveTo(pal[0][0],pal[0][1]);
+    for(let i=1;i<pal.length;i++) figx.lineTo(pal[i][0],pal[i][1]);
+    figx.closePath(); figx.fill();
+    for(const f of FINGERS){
+      for(let i=0;i<f.length-1;i++){
+        const a=hand[f[i]], b=hand[f[i+1]];
+        const w0=hs*(0.175-i*0.028), w1=hs*(0.175-(i+1)*0.028);
+        limbQuad(figx,HX(a),HY(a),HX(b),HY(b),Math.max(1,w0*scale),Math.max(0.8,w1*scale));
+      }
+    }
+  }
+}
+function buildFigure(lm,scale){
+  if(figC.width!==W||figC.height!==H){ figC.width=W; figC.height=H; }
+  figx.clearRect(0,0,W,H);
+  drawBodyInto(figx,{pose:lm,left:lastLeft,right:lastRight,face:lastFace},scale,W,H,mirror,'#000');
+  return figC;
+}
+/* The segmentation mask comes back soft. Drawing it onto itself drives any
+   non-zero alpha toward solid (1-(1-a)^n), which rebuilds a crisp edge; then one
+   small blur on the SMALL canvas feathers it. Blurring at full size instead was
+   both slower and what melted the limbs. */
+function hardenMask(){
+  const hw=hardC.width, hh=hardC.height;
+  hardx.clearRect(0,0,hw,hh);
+  hardx.drawImage(maskC,0,0,hw,hh);
+  hardx.globalCompositeOperation='source-over';
+  for(let i=1;i<CFG.maskHarden;i++) hardx.drawImage(hardC,0,0);
+  hardx.globalCompositeOperation='source-over';
+  return hardC;
+}
+function keyBody(scale){
+  if(bodyC.width!==W||bodyC.height!==H){ bodyC.width=W; bodyC.height=H; }
+  const mode=SELFTEST?'ai':CFG.matteSource;
+  let src=hardenMask(), fine=false;
+  if((mode==='diff'||mode==='both') && buildDiffMatte()){ src=kyC; fine=true; }
+  bodyx.clearRect(0,0,W,H);
+  bodyx.save();
+  // the difference matte is already near camera resolution, so it wants almost no blur
+  const fb = fine ? CFG.diffFeather : (feather*W/hardC.width);
+  bodyx.filter=`blur(${fb.toFixed(2)}px)`;
+  if(mirror){ bodyx.translate(W,0); bodyx.scale(-1,1); }
+  const s=(scale-1)/2;
+  bodyx.drawImage(src,-W*s,-H*s,W*(1+2*s),H*(1+2*s));
+  bodyx.restore();
+  if(fine && mode==='both' && haveMask){
+    // keep the fine edge, but throw away anything outside where a body actually is
+    bodyx.save();
+    bodyx.globalCompositeOperation='destination-in';
+    bodyx.filter='blur(14px)';                 // dilate the coarse mask into a generous region
+    if(mirror){ bodyx.translate(W,0); bodyx.scale(-1,1); }
+    bodyx.drawImage(hardC,0,0,W,H);
+    bodyx.restore();
+  }
+}
+/* How much of the frame does the mask claim is a body? Near zero means it sees
+   nobody; huge means it has decided the wall is a person. Either way the mask
+   looks are not worth rotating into, so we hold PUPPET, which never lies. */
+function measureMask(now){
+  if(now-maskT<400) return;
+  maskT=now;
+  qx.clearRect(0,0,32,18);
+  // measure maskC (what the model actually returned), NOT hardC - hardC is only
+  // written by keyBody, and gating keyBody on this measurement deadlocked it.
+  qx.drawImage(maskC,0,0,32,18);
+  const d=qx.getImageData(0,0,32,18).data;
+  let a=0; for(let i=3;i<d.length;i+=4) a+=d[i];
+  maskQ=a/(32*18*255);
+}
+function maskUsable(){ return maskQ>=CFG.maskMin && maskQ<=CFG.maskMax; }
+
+/* No body for a while? Sweep the camera gain instead of asking a human to press
+   a key. Once a body appears the sweep stops and that gain is remembered. */
+function autoCalibrate(now, haveBody){
+  if(!CFG.autoGain || userGain || SELFTEST) return;
+  if(haveBody){
+    lastBodyAt=now;
+    if(!gainSettled){ gainSettled=true; autoNote='gain locked'; saveTuning(); }
+    return;
+  }
+  if(now-lastBodyAt < 3000) return;          // brief dropout, not a problem
+  gainSettled=false;
+  if(now-gainT < CFG.gainDwellMs) return;    // let the sensor settle between steps
+  gainT=now;
+  camGain+=CFG.gainStep*gainDir;
+  if(camGain>=CFG.gainMax){ camGain=CFG.gainMax; gainDir=-1; }
+  if(camGain<=CFG.gainMin){ camGain=CFG.gainMin; gainDir=1; }
+  autoNote='hunting gain';
+}
+
+/* If the full model cannot hold a frame rate on this machine, drop to lite once
+   rather than running a slideshow. */
+function autoComplexity(now){
+  if(SELFTEST || complexityDropped || !pose) return;
+  if(fps>=CFG.lowFpsFloor || fps===0){ lowFpsSince=0; return; }
+  if(!lowFpsSince){ lowFpsSince=now; return; }
+  if(now-lowFpsSince < CFG.lowFpsForSec*1000) return;
+  complexityDropped=true;
+  autoNote='dropped to lite model';
+  try{ pose.setOptions({modelComplexity:0}); }catch(e){}
+}
+
+/* The main look: not a drawn shape, the real footage, keyed by
+   the matte and crushed dark. Every bit of internal detail - hair, clothing folds,
+   the face - comes free, because these are the camera's own pixels. The model only
+   decides where the body ends. */
+function fakeFootage(now){
+  if(fakeC.width!==640){ fakeC.width=640; fakeC.height=360; }
+  const g=fakex.createLinearGradient(0,0,640,360);
+  g.addColorStop(0,'#8899aa'); g.addColorStop(.5,'#ccbbaa'); g.addColorStop(1,'#445566');
+  fakex.fillStyle=g; fakex.fillRect(0,0,640,360);
+  fakex.globalAlpha=.5;
+  for(let i=0;i<220;i++){
+    const x=(i*97+now*0.03)%640, y=(i*53+Math.sin(now/700+i)*20)%360;
+    fakex.fillStyle=i%2?'#fff':'#222';
+    fakex.fillRect(x,y,3,9);
+  }
+  fakex.globalAlpha=1;
+  return fakeC;
+}
+function drawCam(ctx,filter){
+  const src = SELFTEST ? fakeFootage(performance.now()) : cam;
+  ctx.save();
+  if(mirror){ ctx.translate(W,0); ctx.scale(-1,1); }
+  if(filter) ctx.filter=filter;
+  // cover the canvas without squashing: the camera is 16:9, the screen may not be
+  let sw=src.videoWidth||src.width||W, sh=src.videoHeight||src.height||H;
+  const sc=Math.max(W/sw,H/sh), dw=sw*sc, dh=sh*sc;
+  try{ ctx.drawImage(src,(W-dw)/2,(H-dh)/2,dw,dh); }catch(e){}
+  ctx.filter='none';
+  ctx.restore();
+}
+function camReady(){ return SELFTEST || (cam && cam.readyState>=2); }
+function keyedVideo(now,crush){
+  if(vidC.width!==W||vidC.height!==H){ vidC.width=W; vidC.height=H; }
+  vidx.clearRect(0,0,W,H);
+  vidx.globalCompositeOperation='source-over';
+  drawCam(vidx, crush
+    ? `grayscale(1) brightness(${CFG.videoCrush}) contrast(${CFG.videoContrast})`
+    : null);
+  if(crush){
+    vidx.globalCompositeOperation='multiply';
+    vidx.fillStyle=CFG.videoTint; vidx.globalAlpha=0.55;
+    vidx.fillRect(0,0,W,H); vidx.globalAlpha=1;
+  }
+  vidx.globalCompositeOperation='destination-in';
+  vidx.drawImage(bodyC,0,0);
+  vidx.globalCompositeOperation='source-over';
+  return vidC;
+}
+/* ---------------------------------------------------------------
+   NO MODEL. Learn the empty room once, then every frame the pixels that
+   differ from it are the person - at camera resolution, so the edge is as
+   fine as the sensor. The luminanceToAlpha SVG filter turns that brightness
+   difference straight into an alpha channel on the GPU, so this costs about
+   one composite per frame rather than half a million JS loop iterations.
+   The trade: the camera must not move, and anything that changes behind you
+   reads as you. That is what 'both' is for.
+   --------------------------------------------------------------- */
+function sizeDiff(){
+  if(bgC.width!==CFG.diffW){ for(const c of [bgC,dfC,kyC]){ c.width=CFG.diffW; c.height=CFG.diffH; } }
+}
+function learnBackground(){
+  if(SELFTEST || !cam || cam.readyState<2) return false;
+  sizeDiff();
+  bgx.clearRect(0,0,bgC.width,bgC.height);
+  bgx.drawImage(cam,0,0,bgC.width,bgC.height);
+  bgLearned=true; diffReady=false;
+  if(CFG.matteSource==='ai') CFG.matteSource='both';
+  autoNote='room learned';
+  return true;
+}
+function buildDiffMatte(){
+  if(!bgLearned || SELFTEST || cam.readyState<2) return false;
+  sizeDiff();
+  const w=dfC.width, h=dfC.height;
+  dfx.globalCompositeOperation='source-over'; dfx.filter='none';
+  dfx.clearRect(0,0,w,h);
+  dfx.drawImage(cam,0,0,w,h);
+  dfx.globalCompositeOperation='difference';   // |live - room|, per channel, on the GPU
+  dfx.drawImage(bgC,0,0,w,h);
+  dfx.globalCompositeOperation='source-over';
+
+  kyx.clearRect(0,0,w,h);
+  const f=document.getElementById('keyCurve');
+  if(f){ f.setAttribute('slope',CFG.keySlope); f.setAttribute('intercept',CFG.keyIntercept); }
+  kyx.filter='url(#lumkey)';                   // brightness difference -> alpha
+  kyx.drawImage(dfC,0,0);
+  kyx.filter='none';
+  diffReady=true;
+  return true;
+}
+function haveMatte(){
+  if(SELFTEST) return haveMask;
+  if((CFG.matteSource==='diff'||CFG.matteSource==='both') && bgLearned) return true;
+  return haveMask && maskQ>CFG.maskMin;   // if it found a body at all, key with it
+}
+/* Movement, measured off the landmarks that are already being tracked: how fast
+   the extremities are travelling, how wide you are, and where you are standing. */
+function measureMotion(lm,now){
+  if(!lm){ motionEnv*=0.90; motion=motionEnv; prevPts=null; return; }
+  const idx=[0,15,16,27,28,13,14];            // nose, wrists, ankles, elbows
+  const pts=idx.map(i=>[lm[i].x,lm[i].y]);
+  if(prevPts && prevPts.length===pts.length){
+    let d=0;
+    for(let i=0;i<pts.length;i++) d+=Math.hypot(pts[i][0]-prevPts[i][0], pts[i][1]-prevPts[i][1]);
+    d/=pts.length;
+    const inst=Math.min(1, d*24);             // normalised frame-fraction per frame
+    motionEnv=Math.max(inst, motionEnv*0.87); // snap up, fall away
+  }
+  prevPts=pts;
+  motion=motionEnv;
+  const sd=Math.hypot(lm[11].x-lm[12].x, lm[11].y-lm[12].y)||0.08;
+  const wd=Math.hypot(lm[15].x-lm[16].x, lm[15].y-lm[16].y);
+  spread=Math.max(0,Math.min(1, wd/(sd*3.6)));
+  bodyX=(lm[23].x+lm[24].x)/2;
+}
+function driveVisualsWithMotion(now){
+  if(!CFG.motion){
+    vizC.style.transform=''; vizC.style.filter='';
+    if(motionOsc && audioCtx){ for(const k in motionOsc) motionOsc[k].gain.setTargetAtTime(0,audioCtx.currentTime,0.1); }
+    return;
+  }
+  const x = mirror ? 1-bodyX : bodyX;
+  // 1. straight into the picture
+  const sc=1+motion*CFG.motionZoom;
+  const rot=(x-0.5)*motion*CFG.motionSpin;
+  vizC.style.transform=`scale(${sc.toFixed(4)}) rotate(${rot.toFixed(3)}deg)`;
+  vizC.style.filter=`hue-rotate(${((x-0.5)*CFG.motionHue).toFixed(1)}deg) saturate(${(1+motion*0.9).toFixed(3)})`;
+  // 2. and into the audio the presets are listening to
+  if(motionOsc && audioCtx){
+    const t=audioCtx.currentTime, g=CFG.motionGain;
+    motionOsc.bass.gain.setTargetAtTime(Math.min(.95, motion*0.95*g), t, 0.045);
+    motionOsc.mid .gain.setTargetAtTime(Math.min(.60, spread*0.55*g), t, 0.130);
+    motionOsc.hi  .gain.setTargetAtTime(Math.min(.45, motion*motion*0.5*g), t, 0.030);
+  }
+}
+/* ------------------------------------------------------------------
+   THE EDGE AS A FORCE.
+   Blur the body matte to grow it, subtract the sharp matte, and what is left
+   is a ring that hugs your contour exactly. Fill that ring with the visuals
+   themselves - scaled up a touch so they appear shoved outward - and the
+   generative art bends around your outline instead of just sitting behind it.
+   Stack a few rings at growing radius and the bend reads as refraction.
+   All of it runs at half resolution: three full-size blurs a frame is a tax
+   nobody needs to pay for something this soft.
+   ------------------------------------------------------------------ */
+function sizeFx(){
+  const w=Math.max(160,Math.round(W/2)), h=Math.max(90,Math.round(H/2));
+  if(fxC.width!==w){ for(const c of [bandC,fxC,wakeC]){ c.width=w; c.height=h; } wakex.clearRect(0,0,w,h); }
+}
+function drawEdgeFx(now,hue){
+  if(!CFG.edgeFx || !haveMatte()) { return false; }
+  sizeFx();
+  const w=fxC.width, h=fxC.height;
+  const drive=Math.min(1.6, 0.45 + kick*0.9 + motion*0.9);
+  fxx.clearRect(0,0,w,h);
+
+  for(let i=0;i<CFG.edgeRings;i++){
+    const t=(i+1)/CFG.edgeRings;
+    const r=(CFG.edgeRadius*0.5)*t*(0.75+drive*0.9);
+    // ring = grown matte minus the matte
+    bandx.globalCompositeOperation='source-over';
+    bandx.clearRect(0,0,w,h);
+    bandx.filter=`blur(${r.toFixed(2)}px)`;
+    bandx.drawImage(bodyC,0,0,w,h);
+    bandx.filter='none';
+    bandx.globalCompositeOperation='destination-out';
+    bandx.drawImage(bodyC,0,0,w,h);
+    bandx.globalCompositeOperation='source-over';
+
+    // fill the ring with the visuals, pushed outward
+    const p=CFG.edgePush*t*(0.6+drive);
+    const dw=w*(1+p), dh=h*(1+p), dx=-(dw-w)/2, dy=-(dh-h)/2;
+    fxx.save();
+    fxx.globalCompositeOperation='lighter';
+    fxx.globalAlpha=(0.55/CFG.edgeRings)*(1.1-t*0.45)*CFG.edgeGlow*(0.6+drive*0.7);
+    const tmpOp=fxx.globalCompositeOperation;
+    // band as the stencil
+    fxx.globalCompositeOperation='source-over';
+    const save=fxx.globalAlpha;
+    fxx.globalAlpha=1;
+    fxx.drawImage(bandC,0,0);
+    fxx.globalCompositeOperation='source-in';
+    fxx.filter=`hue-rotate(${(i*42+now/22)%360}deg) saturate(1.7) brightness(${(1.25+drive*0.5).toFixed(2)})`;
+    fxx.drawImage(vizC,dx,dy,dw,dh);
+    fxx.filter='none';
+    fxx.globalAlpha=save; fxx.globalCompositeOperation=tmpOp;
+    fxx.restore();
+  }
+
+  // a wake: the contour smears behind you as you move
+  if(CFG.edgeWake>0){
+    wakex.globalCompositeOperation='source-over';
+    wakex.fillStyle=`rgba(0,0,0,${(1-CFG.edgeWake)*0.5+0.06})`;
+    wakex.fillRect(0,0,w,h);
+    wakex.globalCompositeOperation='lighter';
+    wakex.globalAlpha=0.5+motion*0.4;
+    wakex.drawImage(fxC,0,0);
+    wakex.globalAlpha=1;
+    wakex.globalCompositeOperation='source-over';
+  }
+  return true;
+}
+function compositeEdgeFx(){
+  shx.save();
+  shx.globalCompositeOperation='lighter';
+  if(CFG.edgeWake>0){ shx.globalAlpha=0.55; shx.drawImage(wakeC,0,0,W,H); }
+  shx.globalAlpha=1;
+  shx.drawImage(fxC,0,0,W,H);
+  shx.restore();
+}
+function tintTo(ctx,fill){
+  ctx.globalCompositeOperation='source-in';
+  ctx.fillStyle=fill; ctx.fillRect(0,0,W,H);
+  ctx.globalCompositeOperation='source-over';
+}
+function drawGuide(){
+  gdx.clearRect(0,0,W,H);
+  if(!showGuide) return;
+  const h=H*0.86, w=h*0.32, x=(W-w)/2, y=(H-h)/2;
+  gdx.save();
+  gdx.strokeStyle='rgba(255,255,255,.3)'; gdx.lineWidth=2; gdx.setLineDash([10,10]);
+  gdx.strokeRect(x,y,w,h);
+  gdx.setLineDash([]); gdx.fillStyle='rgba(255,255,255,.45)';
+  gdx.font='11px ui-monospace,Menlo,monospace'; gdx.textAlign='center';
+  gdx.fillText('FULL BODY FITS HERE · HEAD AND FEET BOTH IN FRAME', W/2, y-14);
+  gdx.restore();
+}
+
+/* ============================ selftest rig ============================ */
+/* Drives the renderer with a synthetic figure so every look can be proven
+   and screenshotted without a camera or a person. */
+function synthLandmarks(t){
+  const sw=0.055, cx=0.5;
+  const sway=Math.sin(t*1.1)*0.012, armL=Math.sin(t*1.7), armR=Math.cos(t*1.3);
+  const p=(x,y,v=1)=>({x,y,z:0,visibility:v});
+  const lm=new Array(33).fill(null).map(()=>p(cx,0.5,0));
+  lm[0]=p(cx+sway,0.115);                                  // nose
+  for(const i of [1,2,3,4,5,6]) lm[i]=p(cx+sway+(i%2?0.012:-0.012),0.105);
+  lm[7]=p(cx+sway-0.03,0.115); lm[8]=p(cx+sway+0.03,0.115);
+  lm[9]=p(cx+sway-0.012,0.14); lm[10]=p(cx+sway+0.012,0.14);
+  lm[11]=p(cx+sway-sw,0.215); lm[12]=p(cx+sway+sw,0.215);  // shoulders
+  lm[13]=p(cx-sw-0.055-armL*0.035, 0.315-armL*0.075);      // elbows
+  lm[14]=p(cx+sw+0.055+armR*0.035, 0.315-armR*0.075);
+  lm[15]=p(cx-sw-0.075-armL*0.075, 0.415-armL*0.165);      // wrists
+  lm[16]=p(cx+sw+0.075+armR*0.075, 0.415-armR*0.165);
+  for(const [i,src] of [[17,15],[19,15],[21,15],[18,16],[20,16],[22,16]])
+    lm[i]=p(lm[src].x,lm[src].y+0.018);
+  lm[23]=p(cx-0.042,0.515); lm[24]=p(cx+0.042,0.515);      // hips
+  lm[25]=p(cx-0.046+Math.sin(t*1.1)*0.016,0.675);          // knees
+  lm[26]=p(cx+0.046-Math.sin(t*1.1)*0.016,0.675);
+  lm[27]=p(cx-0.044,0.845); lm[28]=p(cx+0.044,0.845);      // ankles
+  lm[29]=p(cx-0.05,0.862); lm[30]=p(cx+0.05,0.862);
+  lm[31]=p(cx-0.036,0.885); lm[32]=p(cx+0.036,0.885);      // feet
+  return lm;
+}
+function synthHand(lm,wristIdx,t,side){
+  const w=lm[wristIdx], dir=side<0?-1:1;
+  const h=[]; const S=0.030;
+  const sp=(Math.sin(t*2.1)*0.5+0.5);
+  h[0]={x:w.x,y:w.y,visibility:1};
+  const fingers=[[-0.6,0.55],[-0.25,1.0],[0,1.08],[0.25,1.0],[0.5,0.85]];
+  let idx=1;
+  fingers.forEach(([ang,len],fi)=>{
+    const a=(ang+ (fi-2)*0.06*sp)*dir;
+    for(let j=1;j<=4;j++){
+      const r=S*len*(j/4)*1.5;
+      h[idx++]={x:w.x+Math.sin(a)*r*dir*1.0+dir*0.004*j,
+                y:w.y+Math.cos(a)*r*0.9,visibility:1};
+    }
+  });
+  return h;
+}
+function synthMask(lm){
+  const mw=CFG.prepW, mh=CFG.prepH;
+  if(maskC.width!==mw||maskC.height!==mh){ maskC.width=mw; maskC.height=mh; }
+  maskx.clearRect(0,0,mw,mh);
+  // same body model as the renderer, so SHADOW/WINDOW previews mean something
+  drawBodyInto(maskx,{pose:lm,left:lastLeft,right:lastRight,face:lastFace},1,mw,mh,false,'#fff');
+  haveMask=true;
+}
+window.__sd = {
+  setLook(i){ look=i; lookLocked=true; trailx.clearRect(0,0,W,H); },
+  setPreset(i){ loadPreset(i,0); },
+  learnBg(){ return learnBackground(); },
+  setSource(v){ CFG.matteSource=v; },
+  state(){ return {look:LOOKS[look], fps, kick, motion:+motion.toFixed(3), spread:+spread.toFixed(3), haveMask, matteSource:CFG.matteSource, bgLearned, diffReady, maskQ:+maskQ.toFixed(4), autoNote, camGain:+camGain.toFixed(2), hasPose:!!lastPose,
+                   presets:presets.length, booted, poseErr,
+                   bodyFrac:+bodyFrac.toFixed(3), feather:+feather.toFixed(1)}; },
+};
+
+/* ============================ frame ============================ */
+function render(now){
+  if(!running) return;
+  rafId=requestAnimationFrame(render);
+  readAudio();
+  if(visualizer) visualizer.render();
+
+  if(autocycle && now-lastCycle>CFG.autocycleSec*1000){ lastCycle=now; loadPreset(presetIdx+1); }
+  if(CFG.motion && motion>0.82 && now-lastMotionT>4000){   // a real throw, not a twitch
+    lastMotionT=now; lastCycle=now; loadPreset(presetIdx+1, 0.35);
+  }
+  if(!lookLocked && CFG.lookCycleSec>0 && now-lastLookCycle>CFG.lookCycleSec*1000){
+    lastLookCycle=now;
+    const pool = haveMatte() ? [1,2,4,5,6,7] : [0,3];
+    look = pool[(pool.indexOf(look)+1+pool.length)%pool.length];
+    trailx.clearRect(0,0,W,H);
+  }
+
+  if(SELFTEST){
+    lastPose=synthLandmarks(now/1000);
+    lastLeft=synthHand(lastPose,15,now/1000,-1);
+    lastRight=synthHand(lastPose,16,now/1000,1);
+    lastFace=null;
+    synthMask(lastPose);
+  } else if(pose && !poseBusy && cam.readyState>=2){
+    poseBusy=true;
+    pose.send({image:prepFrame()}).catch(e=>{poseErr=String(e&&e.message||e);}).finally(()=>{poseBusy=false;});
+  }
+
+  const lm=lastPose;
+  const bodyFresh = !!lm && (SELFTEST || (now-lastBodyAt<2500) || !!(lm && haveMask));
+  if(lm){
+    const head=lm[0].y, feet=Math.max(lm[31]?.y??0, lm[32]?.y??0);
+    feetSeen=Math.max(lm[31]?.visibility??0, lm[32]?.visibility??0)>0.4;
+    bodyFrac=Math.max(0,Math.min(1,feet-head));
+    const span=shoulderSpan(lm);
+    closeRange = span/W > 0.17;
+    if(!featherLocked) feather=Math.max(1.0,Math.min(5, span*0.012));
+  }
+
+  // If nobody has been in frame for a few seconds, quietly photograph the room.
+  // Then the difference key is ready before you ever ask for it.
+  if(!SELFTEST && camReady() && !bgCountdown){
+    if(lastPose && haveMask && maskQ>0.01){ emptySince=0; }
+    else {
+      if(!emptySince) emptySince=now;
+      else if(now-emptySince>4000 && !bgLearned){ learnBackground(); autoNote='room learned automatically'; }
+    }
+  }
+  if(bgCountdown){
+    const left=Math.ceil((bgCountdown-now)/1000);
+    if(left<=0){ bgCountdown=0; learnBackground(); }
+    else autoNote='learning the room in '+left+' - step out of frame';
+  }
+  measureMotion(lastPose, now);
+  driveVisualsWithMotion(now);
+  if(haveMask) measureMask(now);
+  autoCalibrate(now, !!lm && (!haveMask || maskUsable()));
+  autoComplexity(now);
+  // if the mask has gone bad mid-set, fall back to the look that cannot fail
+  // only auto-correct when the user has NOT pinned a look
+  if(!lookLocked && look>=4 && haveMask && !SELFTEST && !maskUsable()) look=0;
+
+  noKeyNote=''; bigNote=''; let edgeReady=false;
+  const pulse=1+kick*0.035, mode=LOOKS[look], hue=(now/55)%360;
+  shx.clearRect(0,0,W,H);
+  if(CFG.edgeFx && haveMatte()){ keyBody(pulse); edgeReady=drawEdgeFx(now,hue); }
+  if(edgeReady) compositeEdgeFx();
+
+  if(mode==='RAW'){
+    // no key, no model, nothing clever: your camera over the visuals. If this is
+    // blank, the camera itself is the problem and nothing downstream matters.
+    if(camReady()){
+      shx.save();
+      shx.globalAlpha=Math.max(0.25,opacity);
+      drawCam(shx,null);
+      shx.restore();
+    }
+  }
+  else if(mode==='CUTOUT' || mode==='VIDEO'){
+    const keyed = haveMatte();
+    if(keyed && camReady()){
+      keyBody(pulse);
+      shx.save();
+      shx.globalAlpha=opacity;
+      if(mode==='VIDEO'){
+        shx.shadowColor=`hsla(${hue},92%,62%,${0.35+kick*0.45})`;
+        shx.shadowBlur=Math.min(60, 16+kick*40);
+      }
+      shx.drawImage(keyedVideo(now, mode==='VIDEO'),0,0);
+      shx.restore();
+    } else {
+      // Draw NOTHING over the visuals. A dimmed full frame looks like a broken
+      // cutout and tells you nothing.
+      noKeyNote = !haveMask ? 'NO BODY FOUND'
+                : 'MASK ' + (maskQ*100).toFixed(1) + '%';
+      bigNote = bgLearned ? 'NO KEY - PRESS V TO SWITCH MATTE'
+                          : 'NO KEY YET \u2014 PRESS  B  AND STEP OUT OF FRAME FOR 3 SECONDS';
+    }
+  }
+  else if(mode==='PUPPET'){
+    if(lm){
+      buildFigure(lm,pulse);
+      shx.save();
+      shx.globalAlpha=opacity;
+      shx.shadowColor=`hsla(${hue},92%,62%,${0.4+kick*0.5})`;
+      shx.shadowBlur=Math.min(70, 20+kick*50);
+      shx.drawImage(figC,0,0);          // one composite: overlaps cannot stack
+      shx.restore();
+    }
+  } else if(haveMask && (SELFTEST||maskUsable())){
+    keyBody(pulse);
+    if(mode==='SHADOW'){
+      // tint to near-black FIRST so the silhouette is solid, then lay it down once
+      const t=document.createElement('canvas'); t.width=W; t.height=H;
+      const tx=t.getContext('2d');
+      tx.drawImage(bodyC,0,0); tx.globalCompositeOperation='source-in';
+      tx.fillStyle='rgb(4,3,6)'; tx.fillRect(0,0,W,H);
+      shx.save(); shx.globalAlpha=opacity;
+      shx.shadowColor=`hsla(${hue},92%,62%,${0.45+kick*0.5})`;
+      shx.shadowBlur=Math.min(70, 22+kick*48);
+      shx.drawImage(t,0,0);
+      shx.restore();
+    } else if(mode==='WINDOW'){
+      shx.save();
+      shx.fillStyle='rgba(0,0,0,.93)'; shx.fillRect(0,0,W,H);
+      shx.globalCompositeOperation='destination-out';
+      shx.drawImage(bodyC,0,0);
+      shx.restore();
+    } else if(mode==='GHOST'){
+      shx.save();
+      shx.drawImage(bodyC,0,0);
+      const g=shx.createLinearGradient(0,0,0,H);
+      g.addColorStop(0,`hsla(${hue},95%,70%,${0.5+kick*0.4})`);
+      g.addColorStop(1,`hsla(${(hue+70)%360},95%,55%,${0.5+kick*0.4})`);
+      tintTo(shx,g);
+      shx.globalCompositeOperation='lighter';
+      shx.globalAlpha=0.3+kick*0.3;
+      shx.drawImage(bodyC,0,0);
+      shx.restore();
+    } else if(mode==='TRAILS'){
+      trailx.fillStyle=`rgba(0,0,0,${CFG.trailFade})`; trailx.fillRect(0,0,W,H);
+      trailx.save();
+      trailx.globalCompositeOperation='lighter'; trailx.globalAlpha=0.5;
+      trailx.drawImage(bodyC,0,0);
+      trailx.globalCompositeOperation='source-atop';
+      trailx.fillStyle=`hsla(${hue},92%,62%,${0.45+kick*0.4})`;
+      trailx.fillRect(0,0,W,H);
+      trailx.restore();
+      shx.globalAlpha=opacity; shx.drawImage(trailC,0,0); shx.globalAlpha=1;
+      shx.save(); shx.globalAlpha=opacity*0.9;
+      shx.drawImage(bodyC,0,0); tintTo(shx,'rgb(3,3,5)');
+      shx.restore();
+    }
+  }
+
+  if(showPip && !SELFTEST){
+    pipx.save();
+    if(mirror){ pipx.translate(pip.width,0); pipx.scale(-1,1); }
+    pipx.filter=`brightness(${camGain}) contrast(${CFG.camContrast})`;
+    pipx.drawImage(cam,0,0,pip.width,pip.height);
+    pipx.restore();
+    if(lm){ pipx.fillStyle='#4f8';
+      for(const p of lm) pipx.fillRect((mirror?1-p.x:p.x)*pip.width-1.5,p.y*pip.height-1.5,3,3); }
+  }
+
+  if(bigNote){
+    shx.save();
+    shx.font=`500 ${Math.max(14,Math.round(W*0.014))}px ui-monospace,Menlo,monospace`;
+    shx.textAlign='center'; shx.textBaseline='middle';
+    const tw=shx.measureText(bigNote).width;
+    shx.fillStyle='rgba(0,0,0,.72)';
+    shx.fillRect(W/2-tw/2-26, H*0.5-26, tw+52, 52);
+    shx.fillStyle='#e9e4dc'; shx.fillText(bigNote, W/2, H*0.5);
+    shx.restore();
+  }
+
+  frames++;
+  if(now-fpsT>500){ fps=Math.round(frames*1000/(now-fpsT)); frames=0; fpsT=now; }
+  const framing = noKeyNote ? noKeyNote : !lm ? (autoNote==='hunting gain'
+        ? 'NO BODY - ADJUSTING FOR THE LIGHT, STEP INTO FRAME'
+        : 'NO BODY YET') :
+    closeRange ? 'UPPER BODY - DESK RANGE' :
+    (!feetSeen ? 'FEET CUT OFF - MOVE BACK' :
+      bodyFrac>0.55 ? `FULL BODY ${(bodyFrac*100)|0}%` : `SMALL IN FRAME ${(bodyFrac*100)|0}% - MOVE CLOSER`);
+  stat.className=(!lm||(!feetSeen&&!closeRange))?'warn':'';
+  const saved=(now-savedFlash<1800)?' · ✓ SAVED':'';
+  stat.textContent=`${mode}${lookLocked?' LOCK':''} · ${fps}fps · lo ${kick.toFixed(2)} · gain ${camGain.toFixed(2)} · ${framing} · ${lastLeft||lastRight?((lastLeft?1:0)+(lastRight?1:0))+'h':'0h'}${lastFace?'+face':''} · edge${CFG.edgeFx?CFG.edgeRadius:'-'} · mv ${motion.toFixed(2)} ${CFG.motion?'':'(off)'} · ${CFG.matteSource}${bgLearned?'\u2713':''} · mask ${(maskQ*100).toFixed(1)}% ${autoNote?'· '+autoNote:''} · ${presetNames[presetIdx]?.slice(0,22)||''}${saved}`;
+}
+
+/* ============================ input ============================ */
+let hudTimer=null;
+function flashHud(){
+  hud.classList.remove('hide'); document.body.classList.add('ui');
+  clearTimeout(hudTimer);
+  hudTimer=setTimeout(()=>{hud.classList.add('hide');document.body.classList.remove('ui');},3400);
+}
+addEventListener('mousemove',flashHud);
+addEventListener('keydown',e=>{
+  const k=e.key;
+  if(k>='1'&&k<='8'){ look=Math.min(+k-1,LOOKS.length-1); lookLocked=true; trailx.clearRect(0,0,W,H); }
+  else if(k==='ArrowRight'||k===' '){ loadPreset(presetIdx+1); lastCycle=performance.now(); }
+  else if(k==='ArrowLeft'){ loadPreset(presetIdx-1); lastCycle=performance.now(); }
+  else if(k==='a'||k==='A') autocycle=!autocycle;
+  else if(k==='l'||k==='L'){ lookLocked=!lookLocked; lastLookCycle=performance.now(); }
+  else if(k==='m'||k==='M') mirror=!mirror;
+  else if(k==='g'||k==='G'){ showGuide=!showGuide; gdC.classList.toggle('on',showGuide); drawGuide(); }
+  else if(k===';'){ camGain=Math.max(0.6,camGain-0.05); userGain=true; }
+  else if(k==="'"){ camGain=Math.min(3.0,camGain+0.05); userGain=true; }
+  else if(k==='['){ feather=Math.max(0,feather-0.5); featherLocked=true; }
+  else if(k===']'){ feather=Math.min(20,feather+0.5); featherLocked=true; }
+  else if(k==='-') opacity=Math.max(0.1,opacity-0.05);
+  else if(k==='='||k==='+') opacity=Math.min(1,opacity+0.05);
+  else if(k==='c'||k==='C'){ showPip=!showPip; pip.style.display=showPip?'block':'none'; }
+  else if(k==='h'||k==='H'){ hud.classList.toggle('hide'); return; }
+  else if(k==='f'||k==='F'){ document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen(); }
+  else if(k==='r'||k==='R') loadPreset(Math.floor(Math.random()*presets.length));
+  else if(k==='p'||k==='P') saveTuning();
+  else if(k===',') CFG.videoCrush=Math.max(0.05,+(CFG.videoCrush-0.05).toFixed(2));
+  else if(k==='.') CFG.videoCrush=Math.min(1.0,+(CFG.videoCrush+0.05).toFixed(2));
+  else if(k==='b'||k==='B'){
+    bgCountdown=performance.now()+3000;        // step out of frame
+  }
+  else if(k==='v'||k==='V'){
+    CFG.matteSource = CFG.matteSource==='ai' ? (bgLearned?'both':'ai')
+                    : CFG.matteSource==='both' ? 'diff' : 'ai';
+    autoNote='matte: '+CFG.matteSource;
+  }
+  else if(k==='k') CFG.keyIntercept=Math.max(-3,+(CFG.keyIntercept-0.05).toFixed(2));
+  else if(k==='K') CFG.keyIntercept=Math.min(0,+(CFG.keyIntercept+0.05).toFixed(2));
+  else if(k==='x'||k==='X'){ CFG.motion=!CFG.motion; autoNote='motion '+(CFG.motion?'on':'off'); }
+  else if(k==='9') CFG.motionGain=Math.max(0,+(CFG.motionGain-0.1).toFixed(1));
+  else if(k==='8') CFG.motionGain=Math.min(3,+(CFG.motionGain+0.1).toFixed(1));
+  else if(k==='e'||k==='E'){ CFG.edgeFx=!CFG.edgeFx; autoNote='edge fx '+(CFG.edgeFx?'on':'off'); }
+  else if(k==='w') CFG.edgeWake=Math.max(0,+(CFG.edgeWake-0.1).toFixed(2));
+  else if(k==='W') CFG.edgeWake=Math.min(0.95,+(CFG.edgeWake+0.1).toFixed(2));
+  else if(k==='o') CFG.edgeRadius=Math.max(4,CFG.edgeRadius-4);
+  else if(k==='O') CFG.edgeRadius=Math.min(90,CFG.edgeRadius+4);
+  else if(k==='0') resetTuning();
+  else return;
+  flashHud();
+});
+
+/* ============================ boot ============================ */
+function stopAll(){
+  running=false;
+  if(rafId) cancelAnimationFrame(rafId), rafId=0;
+  try{ cam.srcObject?.getTracks().forEach(t=>t.stop()); cam.srcObject=null; }catch(e){}
+  try{ micStream?.getTracks().forEach(t=>t.stop()); micStream=null; }catch(e){}
+  try{ audioCtx && audioCtx.close(); }catch(e){}
+  audioCtx=null; analyser=null;
+  try{ pose && pose.close && pose.close(); }catch(e){}
+  pose=null; lastPose=null; lastLeft=lastRight=lastFace=null; haveMask=false; booted=false;
+  shx.clearRect(0,0,W,H); gdx.clearRect(0,0,W,H);
+  $('stopbtn').classList.remove('on');
+  $('done').classList.add('on');
+}
+async function start(){
+  $('done').classList.remove('on');
+  errEl.textContent='';
+  try{
+    resize();
+    const {ac,node}=await startAudio();
+    initViz(ac,node);
+    if(!SELFTEST){
+      await startCamera();
+      await startPose();
+    }
+    if(boot.parentNode) boot.remove();
+    $('stopbtn').classList.add('on');
+    if(!SELFTEST){
+      showGuide=true; gdC.classList.add('on'); drawGuide();
+      setTimeout(()=>{showGuide=false; gdC.classList.remove('on'); drawGuide();},12000);
+    }
+    flashHud();
+    lastCycle=lastLookCycle=fpsT=performance.now();
+    booted=true; running=true;
+    rafId=requestAnimationFrame(render);
+  }catch(err){
+    errEl.textContent=explainMediaError(err);
+    poseErr=(err&&err.name)||'';
+    console.error(err);
+  }
+}
+$('go').addEventListener('click',start);
+$('again').addEventListener('click',start);
+$('stopbtn').addEventListener('click',stopAll);
+addEventListener('keydown',e=>{ if(e.key==='Escape') stopAll(); });
+if(SELFTEST) addEventListener('load',()=>start());
+</script>
+</body>
+</html>
